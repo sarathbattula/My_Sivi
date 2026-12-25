@@ -1,0 +1,189 @@
+{
+  "name": "MySivi Ad Analyzer",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "n1-start",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "inp-url",
+              "name": "ad_library_url",
+              "value": "https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=IN&is_targeted_country=false&media_type=all&q=%22MySivi%22&search_type=keyword_exact_phrase&sort_data[direction]=desc&sort_data[mode]=total_impressions",
+              "type": "string"
+            },
+            {
+              "id": "inp-limit",
+              "name": "max_ads",
+              "value": 5,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "n2-inputs",
+      "name": "Ad Link & Limit",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        420,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/curious_coder~facebook-ads-library-scraper/run-sync-get-dataset-items",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "token",
+              "value": "YOUR_APIFY_TOKEN"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"urls\": [\n    {\n      \"url\": \"{{ $json.ad_library_url }}\"\n    }\n  ],\n  \"count\": {{ $json.max_ads }},\n  \"scrapeAdDetails\": false\n}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "n3-apify",
+      "name": "Apify Fetch",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        640,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const rawAds = $input.all();\nconst limit = $('Ad Link & Limit').first().json.max_ads || 5;\nconst now = Date.now();\nconst list = [];\n\nfor (const item of rawAds) {\n  const d = item.json;\n  const snap = d.snapshot || {};\n  const id = String(d.adArchiveID || d.id || Math.random());\n\n  const text = snap.body?.text || snap.cards?.[0]?.body || d.adText || '';\n  const headline = snap.title || snap.cards?.[0]?.title || '';\n  const cta = snap.cta_text || snap.cards?.[0]?.cta_text || 'Learn More';\n  const hasVid = Boolean(snap.videos?.[0] || snap.cards?.[0]?.video_sd_url);\n\n  // find how many days the ad has been running\n  let days = 1;\n  const start = d.startDate || d.startDateString;\n  if (typeof start === 'number') {\n    days = Math.max(1, Math.floor((now / 1000 - start) / 86400));\n  } else if (start) {\n    const t = Date.parse(start);\n    if (!isNaN(t)) days = Math.max(1, Math.floor((now - t) / 86400000));\n  }\n\n  list.push({\n    ad_id: id,\n    page: snap.page_name || d.pageName || 'MySivi',\n    link: `https://www.facebook.com/ads/library/?id=${id}`,\n    days_running: days,\n    format: hasVid ? 'Video' : 'Image',\n    headline: headline.trim(),\n    copy: text.trim(),\n    cta_btn: cta\n  });\n}\n\n// keep the top N longest-running ads\nconst topAds = list.sort((a, b) => b.days_running - a.days_running).slice(0, limit);\nreturn topAds.map(ad => ({ json: ad }));"
+      },
+      "id": "n4-filter",
+      "name": "Pick Top 5 Ads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        860,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-goog-api-key",
+              "value": "YOUR_GEMINI_KEY"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"contents\": [\n    {\n      \"parts\": [\n        {\n          \"text\": \"Read this Facebook ad copy and pull out the Hook (opening line), Body (main pitch), and CTA (what they ask the user to do). Also give it a score out of 10.\\n\\nHeadline: {{ JSON.stringify($json.headline) }}\\nCaption: {{ JSON.stringify($json.copy) }}\\nButton: {{ $json.cta_btn }}\\nDays active: {{ $json.days_running }}\\n\\nReply ONLY in JSON: {\\\"hook\\\": \\\"...\\\", \\\"body\\\": \\\"...\\\", \\\"cta\\\": \\\"...\\\", \\\"score\\\": 7, \\\"note\\\": \\\"1 short sentence why\\\"}\"\n        }\n      ]\n    }\n  ],\n  \"generationConfig\": {\n    \"responseMimeType\": \"application/json\"\n  }\n}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "n5-gemini",
+      "name": "Gemini Text",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1080,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const responses = $input.all();\nconst ads = $('Pick Top 5 Ads').all();\nconst results = [];\n\nfor (let i = 0; i < responses.length; i++) {\n  const ad = ads[i]?.json || {};\n  let parsed = {\n    hook: ad.headline || ad.copy?.split('\\n')[0] || 'N/A',\n    body: ad.copy || 'N/A',\n    cta: ad.cta_btn || 'Learn More',\n    score: 5,\n    note: ''\n  };\n\n  try {\n    const rawTxt = responses[i].json.candidates[0].content.parts[0].text;\n    parsed = JSON.parse(rawTxt);\n  } catch (e) {}\n\n  // combine AI copy score (out of 10) + longevity bonus (up to 5 pts)\n  const finalScore = Number(parsed.score || 5) + Math.min(5, (ad.days_running || 1) / 15);\n\n  results.push({\n    ad_id: ad.ad_id,\n    format: ad.format,\n    days_running: ad.days_running,\n    hook: parsed.hook,\n    body: parsed.body,\n    cta: parsed.cta,\n    ai_score: parsed.score,\n    final_score: Number(finalScore.toFixed(1)),\n    note: parsed.note,\n    ad_link: ad.link\n  });\n}\n\nresults.sort((a, b) => b.final_score - a.final_score);\n\nreturn [{\n  json: {\n    best_ad: results[0],\n    all_ads: results\n  }\n}];"
+      },
+      "id": "n6-winner",
+      "name": "Best Ad Picker",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1300,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Ad Link & Limit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ad Link & Limit": {
+      "main": [
+        [
+          {
+            "node": "Apify Fetch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apify Fetch": {
+      "main": [
+        [
+          {
+            "node": "Pick Top 5 Ads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick Top 5 Ads": {
+      "main": [
+        [
+          {
+            "node": "Gemini Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini Text": {
+      "main": [
+        [
+          {
+            "node": "Best Ad Picker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
